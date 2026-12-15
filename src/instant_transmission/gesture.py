@@ -411,6 +411,22 @@ def is_thumbs_down(hand_landmarks: list[_Landmark], image_size: tuple[int, int])
     return True
 
 
+def _palm_size(hand: list[_Landmark], image_size: tuple[int, int]) -> float:
+    width, height = image_size
+    if height <= 0 or len(hand) <= _MIDDLE_MCP:
+        return 0.0
+    w, m = _pixel(hand[_WRIST], width, height), _pixel(hand[_MIDDLE_MCP], width, height)
+    return math.dist(w, m) / height
+
+
+def _hand_angle(hand: list[_Landmark], image_size: tuple[int, int]) -> float:
+    width, height = image_size
+    if len(hand) <= _MIDDLE_MCP:
+        return 0.0
+    w, m = _pixel(hand[_WRIST], width, height), _pixel(hand[_MIDDLE_MCP], width, height)
+    return math.atan2(m[1] - w[1], m[0] - w[0])
+
+
 def palm_center(hand_landmarks: list[_Landmark]) -> tuple[float, float]:
     """Return normalized ``(x, y)`` center of the palm from wrist and MCP joints."""
     if not hand_landmarks or len(hand_landmarks) <= _PINKY_MCP:
@@ -433,6 +449,10 @@ class DetectedHand:
     thumbs_down: bool = False
     fist: bool = False
     ok_sign: bool = False
+    # Wrist to middle-finger base, as a fraction of frame height.
+    palm_size: float = 0.0
+    # Direction wrist -> middle-finger base, radians (image coords, y down).
+    hand_angle: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -644,6 +664,8 @@ class GestureDetector:
                     thumbs_down=is_thumbs_down(hand, image_size),
                     fist=is_fist(hand, image_size),
                     ok_sign=is_ok_sign(hand, image_size),
+                    palm_size=_palm_size(hand, image_size),
+                    hand_angle=_hand_angle(hand, image_size),
                 )
             )
         return GestureResult(instant_transmission=instant, hands=tuple(detected_hands))

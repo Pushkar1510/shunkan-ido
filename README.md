@@ -44,6 +44,14 @@ learned. If you sit perfectly still, that patch will look smudgy.
 
 Want the old empty-room capture instead? Run `shunkan-ido --calibrate`.
 
+## Sorcerer shields
+
+With air writing off, open **both palms** toward the camera for about half a
+second: a spinning orange mandala shield forms on each palm, throwing sparks.
+Each shield follows its hand while the palm stays open and collapses when you
+close that hand. Open both palms again to summon new ones. Shields are seen in
+the meeting too.
+
 ## Air writing
 
 Write on the video with an invisible pen. While it is off, nothing is drawn

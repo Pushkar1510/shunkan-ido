@@ -26,6 +26,7 @@ from instant_transmission.effects import compose_teleport
 from instant_transmission.gesture import GestureDetector
 from instant_transmission.output import FrameOutput
 from instant_transmission.segmentation import PersonSegmenter
+from instant_transmission.sorcery import ShieldEffect
 from instant_transmission.state import AppState, TeleportController
 from instant_transmission.virtual_cam import run_platform_setup
 
@@ -173,11 +174,12 @@ def _loop(
     segmenter: PersonSegmenter | None = None,
     auto_bg: AutoBackground | None = None,
     drawing_board: DrawingBoard | None = None,
+    shields: ShieldEffect | None = None,
 ) -> None:
     with ThreadPoolExecutor(max_workers=1, thread_name_prefix="segment") as seg_pool:
         _run_frames(
             capture, output, gesture, sfx, calibrator, controller, fps,
-            segmenter, auto_bg, drawing_board, seg_pool,
+            segmenter, auto_bg, drawing_board, seg_pool, shields,
         )
 
 
@@ -193,6 +195,7 @@ def _run_frames(
     auto_bg: AutoBackground | None,
     drawing_board: DrawingBoard | None,
     seg_pool: ThreadPoolExecutor,
+    shields: ShieldEffect | None = None,
 ) -> None:
     # Clock starts after model warmup, so the first live frame does not
     # include graph compilation. ``_clamp_dt`` covers any later stall.
@@ -220,6 +223,10 @@ def _run_frames(
                 sfx.play()
             if drawing_board is not None:
                 drawing_board.update(result, frame.shape, now)
+            if shields is not None:
+                # Separate mode: shields only while air writing is off.
+                writing = drawing_board is not None and drawing_board.enabled
+                shields.update(result, frame.shape, now, enabled=not writing)
 
         erased = None
         if seg_job is not None and auto_bg is not None:
@@ -232,6 +239,8 @@ def _run_frames(
         # update leaves TELEPORTING_* and clears progress in the same call,
         # so the in-progress frame would be skipped if update ran first.
         display = _display_frame(frame, controller, calibrator, erased)
+        if shields is not None and state not in (AppState.WAITING, AppState.CALIBRATING):
+            display = shields.render(display, now)
         preview = None
         if drawing_board is not None and state not in (AppState.WAITING, AppState.CALIBRATING):
             # Strokes go to the meeting; cursor and hints stay in the preview.
@@ -330,6 +339,7 @@ def run(config: AppConfig) -> int:
         _loop(
             capture, output, gesture, sfx, calibrator, controller, config.fps,
             segmenter=segmenter, auto_bg=auto_bg, drawing_board=drawing_board,
+            shields=ShieldEffect(),
         )
         return 0
     except KeyboardInterrupt:
