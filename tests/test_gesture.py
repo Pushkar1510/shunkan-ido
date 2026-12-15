@@ -225,3 +225,41 @@ def test_loosely_curled_middle_still_draws():
     # Middle finger half-curled (tip level with its PIP), not clearly up.
     hand = _hand(middle_pip=(0.52, 0.40), middle_tip=(0.52, 0.37))
     assert hand_pose(hand, (1280, 720)) == POSE_DRAW
+
+
+def _pen_hand(thumb_tip):
+    # Index loosely forward (pen grip), others folded.
+    hand = _hand(middle_pip=(0.52, 0.42), middle_tip=(0.52, 0.48))
+    hand[7] = _lm(0.49, 0.33)
+    hand[4] = _lm(*thumb_tip)
+    return hand
+
+
+def test_pinch_ratio_small_when_thumb_on_index_large_when_open():
+    from instant_transmission.gesture import pinch_ratio
+
+    held = pinch_ratio(_pen_hand((0.50, 0.30)), (1280, 720))
+    opened = pinch_ratio(_pen_hand((0.30, 0.45)), (1280, 720))
+    assert held < 0.28 < 0.42 < opened
+
+
+def test_fist_is_not_a_pinch():
+    from instant_transmission.gesture import pinch_ratio
+
+    fist = _hand(index_pip=(0.48, 0.42), index_tip=(0.48, 0.50),
+                 middle_pip=(0.52, 0.42), middle_tip=(0.52, 0.48))
+    fist[4] = _lm(0.48, 0.48)  # thumb resting on curled index
+    assert pinch_ratio(fist, (1280, 720)) == float("inf")
+
+
+def test_thumbs_down_detected():
+    from instant_transmission.gesture import is_thumbs_down
+
+    # Fingers curled, thumb pointing straight down.
+    hand = _hand(index_pip=(0.48, 0.42), index_tip=(0.48, 0.48),
+                 middle_pip=(0.52, 0.42), middle_tip=(0.52, 0.48))
+    hand[2] = _lm(0.45, 0.55)
+    hand[4] = _lm(0.45, 0.75)
+    assert is_thumbs_down(hand, (1280, 720)) is True
+    hand[4] = _lm(0.45, 0.35)  # thumbs up
+    assert is_thumbs_down(hand, (1280, 720)) is False

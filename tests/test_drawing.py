@@ -1,19 +1,19 @@
 import numpy as np
 
-from instant_transmission.drawing import DrawingBoard
+from instant_transmission.drawing import COLORS, DrawingBoard
 from instant_transmission.gesture import (
-    POSE_DRAW,
-    POSE_HOVER,
     POSE_OTHER,
     POSE_PALM,
     DetectedHand,
     GestureResult,
 )
 
-SHAPE = (180, 320, 3)
+SHAPE = (360, 640, 3)
+PINCH = 0.1
+OPEN = 0.8
 
 
-def _hand(x, y, pose, handedness="Right"):
+def _hand(x, y, pinch=OPEN, pose=POSE_OTHER, thumbs_down=False, handedness="Right"):
     return GestureResult(
         hands=(
             DetectedHand(
@@ -22,6 +22,9 @@ def _hand(x, y, pose, handedness="Right"):
                 palm_center=(x, y),
                 pose=pose,
                 index_tip=(x, y),
+                pinch=pinch,
+                pen_point=(x, y),
+                thumbs_down=thumbs_down,
             ),
         )
     )
@@ -33,150 +36,147 @@ def _board(**kw):
     return DrawingBoard(**kw)
 
 
-def test_index_only_draws():
+def _write(b, xs, y, t0=0.0, dt=0.033):
+    t = t0
+    for x in xs:
+        b.update(_hand(x, y, PINCH), SHAPE, t)
+        t += dt
+    return t
+
+
+def _ink(b):
+    return b.render_strokes(np.zeros(SHAPE, np.uint8))
+
+
+def test_pinch_writes_and_open_thumb_lifts():
     b = _board()
-    b.update(_hand(0.2, 0.5, POSE_DRAW), SHAPE, 0.0)
-    b.update(_hand(0.3, 0.5, POSE_DRAW), SHAPE, 0.03)
-    assert b.has_strokes
-
-
-def test_two_fingers_and_fist_move_without_drawing():
-    b = _board()
-    for i, pose in enumerate([POSE_HOVER, POSE_HOVER, POSE_OTHER, POSE_OTHER]):
-        b.update(_hand(0.1 + 0.05 * i, 0.5, pose), SHAPE, i * 0.03)
-    assert not b.has_strokes
-
-
-def test_lifting_pen_breaks_the_stroke():
-    b = _board()
-    b.update(_hand(0.1, 0.5, POSE_DRAW), SHAPE, 0.0)
-    b.update(_hand(0.15, 0.5, POSE_DRAW), SHAPE, 0.03)
-    b.update(_hand(0.5, 0.5, POSE_HOVER), SHAPE, 0.06)  # move pen-up
-    b.update(_hand(0.8, 0.5, POSE_DRAW), SHAPE, 0.09)
-    b.update(_hand(0.85, 0.5, POSE_DRAW), SHAPE, 0.12)
-    row = b._mask[90]
-    assert row[int(0.12 * 320)] > 0 and row[int(0.82 * 320)] > 0
-    assert row[int(0.5 * 320)] == 0  # gap where the pen was up
-
-
-def test_one_frame_draw_blip_leaves_nothing():
-    b = _board(pen_down_frames=2)
-    b.update(_hand(0.2, 0.5, POSE_HOVER), SHAPE, 0.0)
-    b.update(_hand(0.25, 0.5, POSE_DRAW), SHAPE, 0.03)
-    b.update(_hand(0.3, 0.5, POSE_HOVER), SHAPE, 0.06)
-    assert not b.has_strokes
-
-
-def test_open_palm_held_clears_once_without_drawing():
-    b = _board(clear_hold_seconds=1.0)
-    b.update(_hand(0.2, 0.5, POSE_DRAW), SHAPE, 0.0)
-    b.update(_hand(0.3, 0.5, POSE_DRAW), SHAPE, 0.03)
-    assert b.has_strokes
-    b.update(_hand(0.3, 0.5, POSE_PALM), SHAPE, 0.1)
-    b.update(_hand(0.6, 0.5, POSE_PALM), SHAPE, 0.6)  # palm moving: no line
-    assert b.has_strokes
-    b.update(_hand(0.6, 0.5, POSE_PALM), SHAPE, 1.15)
-    assert not b.has_strokes
-
-
-def test_short_palm_flash_does_not_clear():
-    b = _board(clear_hold_seconds=1.0)
-    b.update(_hand(0.2, 0.5, POSE_DRAW), SHAPE, 0.0)
-    b.update(_hand(0.3, 0.5, POSE_DRAW), SHAPE, 0.03)
-    b.update(_hand(0.3, 0.5, POSE_PALM), SHAPE, 0.1)
-    b.update(_hand(0.3, 0.5, POSE_OTHER), SHAPE, 0.5)
-    b.update(_hand(0.3, 0.5, POSE_PALM), SHAPE, 0.6)
-    b.update(_hand(0.3, 0.5, POSE_PALM), SHAPE, 1.3)  # 0.7 s since re-raise
-    assert b.has_strokes
-
-
-def test_toggle_off_stops_drawing_but_keeps_strokes():
-    b = _board()
-    b.update(_hand(0.2, 0.5, POSE_DRAW), SHAPE, 0.0)
-    b.update(_hand(0.3, 0.5, POSE_DRAW), SHAPE, 0.03)
-    before = b._mask.copy()
-    assert b.toggle() is False
-    b.update(_hand(0.6, 0.5, POSE_DRAW), SHAPE, 0.06)
-    b.update(_hand(0.7, 0.5, POSE_DRAW), SHAPE, 0.09)
-    assert np.array_equal(b._mask, before)
-
-
-def test_meeting_frame_has_strokes_but_no_cursor():
-    b = _board()
-    b.update(_hand(0.2, 0.5, POSE_DRAW), SHAPE, 0.0)
-    b.update(_hand(0.3, 0.5, POSE_DRAW), SHAPE, 0.03)
-    b.update(_hand(0.8, 0.2, POSE_HOVER), SHAPE, 0.06)  # cursor far from strokes
-    frame = np.zeros(SHAPE, np.uint8)
-    meeting = b.render_strokes(frame)
-    preview = b.render_overlay(meeting, 0.06)
-    cx, cy = int(0.8 * 320), int(0.2 * 180)
-    assert meeting[90, int(0.25 * 320)].any()  # stroke visible to meeting
-    assert not meeting[cy, cx].any()  # no cursor in meeting
-    assert preview[cy - 6 : cy + 6, cx - 6 : cx + 6].any()  # cursor in preview
-
-
-def test_right_hand_preferred():
-    b = _board()
-    both = GestureResult(
-        hands=(
-            DetectedHand("Left", False, (0.1, 0.1), POSE_DRAW, (0.1, 0.1)),
-            DetectedHand("Right", False, (0.7, 0.7), POSE_HOVER, (0.7, 0.7)),
-        )
-    )
-    b.update(both, SHAPE, 0.0)
-    b.update(both, SHAPE, 0.03)
-    assert not b.has_strokes  # right hand is hovering, left is ignored
-
-
-def test_unclear_pose_mid_stroke_does_not_break_line():
-    b = _board(pen_up_grace_frames=3)
-    xs = [0.1, 0.15, 0.2, 0.25, 0.3]
-    poses = [POSE_DRAW, POSE_DRAW, POSE_OTHER, POSE_OTHER, POSE_DRAW]
-    for i, (x, p) in enumerate(zip(xs, poses)):
-        b.update(_hand(x, 0.5, p), SHAPE, i * 0.03)
-    row = b._mask[90]
-    assert (row[int(0.11 * 320) : int(0.29 * 320)] > 0).all()
-
-
-def test_fist_lifts_pen_after_grace():
-    b = _board(pen_up_grace_frames=2)
-    b.update(_hand(0.1, 0.5, POSE_DRAW), SHAPE, 0.0)
-    b.update(_hand(0.12, 0.5, POSE_DRAW), SHAPE, 0.03)
-    for i in range(3):
-        b.update(_hand(0.13, 0.5, POSE_OTHER), SHAPE, 0.06 + i * 0.03)
+    t = _write(b, np.linspace(0.2, 0.5, 15), 0.5)
+    b.update(_hand(0.5, 0.5, OPEN), SHAPE, t)
     assert not b.pen_down
-    b.update(_hand(0.7, 0.5, POSE_OTHER), SHAPE, 0.2)
-    assert b._mask[90, int(0.5 * 320)] == 0
+    assert len(b.strokes) == 1
+    assert _ink(b)[180, int(0.3 * 640)].any()
+
+
+def test_moving_without_pinch_leaves_no_ink():
+    b = _board()
+    for i, x in enumerate(np.linspace(0.2, 0.8, 20)):
+        b.update(_hand(x, 0.5, OPEN), SHAPE, i * 0.033)
+    assert not b.has_strokes
+
+
+def test_pinch_hysteresis_keeps_pen_down_in_between():
+    b = _board(pinch_on=0.28, pinch_off=0.42)
+    b.update(_hand(0.2, 0.5, 0.35), SHAPE, 0.0)  # between: not yet down
+    assert not b.pen_down
+    b.update(_hand(0.2, 0.5, 0.2), SHAPE, 0.03)
+    b.update(_hand(0.22, 0.5, 0.35), SHAPE, 0.06)  # between: stays down
+    assert b.pen_down
+    b.update(_hand(0.24, 0.5, 0.5), SHAPE, 0.09)
+    assert not b.pen_down
+
+
+def test_lift_trims_the_let_go_tail():
+    """Writing a P: the release flick must not become an R leg."""
+    b = _board(tail_trim_seconds=0.12)
+    t = _write(b, np.linspace(0.2, 0.4, 20), 0.5)  # 0.66 s of real stroke
+    # Hand lets go: 4 frames (0.13 s) of a flick down-right, still pinched.
+    for k in range(4):
+        b.update(_hand(0.4 + 0.02 * k, 0.5 + 0.04 * k, PINCH), SHAPE, t)
+        t += 0.033
+    b.update(_hand(0.5, 0.7, OPEN), SHAPE, t)
+    ink = _ink(b)
+    assert ink[180, int(0.3 * 640)].any()  # the real stroke stays
+    assert not ink[int(0.62 * 360), int(0.46 * 640)].any()  # the flick is gone
+
+
+def test_quick_dot_survives_trim():
+    b = _board()
+    b.update(_hand(0.5, 0.5, PINCH), SHAPE, 0.0)
+    b.update(_hand(0.5, 0.5, OPEN), SHAPE, 0.05)
+    assert len(b.strokes) == 1
+    assert _ink(b)[180, 320].any()
+
+
+def test_fast_strokes_are_thinner():
+    slow, fast = _board(), _board()
+    _write(slow, np.linspace(0.2, 0.3, 30), 0.5)
+    _write(fast, np.linspace(0.2, 0.8, 30), 0.5)
+    w_slow = np.median([p[3] for p in slow._active.points[3:]])
+    w_fast = np.median([p[3] for p in fast._active.points[3:]])
+    assert w_fast < w_slow
+
+
+def test_thumbs_down_hold_undoes_last_stroke_once():
+    b = _board(undo_hold_seconds=0.5)
+    t = _write(b, np.linspace(0.2, 0.4, 10), 0.3)
+    b.update(_hand(0.4, 0.3, OPEN), SHAPE, t)
+    t = _write(b, np.linspace(0.2, 0.4, 10), 0.7, t + 0.1)
+    b.update(_hand(0.4, 0.7, OPEN), SHAPE, t)
+    assert len(b.strokes) == 2
+    for k in range(25):  # hold thumbs down ~0.8 s
+        b.update(_hand(0.5, 0.5, thumbs_down=True), SHAPE, t + 0.1 + k * 0.033)
+    assert len(b.strokes) == 1
+    ink = _ink(b)
+    assert ink[int(0.3 * 360), int(0.3 * 640)].any()
+    assert not ink[int(0.7 * 360), int(0.3 * 640)].any()
+
+
+def test_open_palm_held_clears():
+    b = _board(clear_hold_seconds=1.0)
+    t = _write(b, np.linspace(0.2, 0.4, 10), 0.5)
+    b.update(_hand(0.3, 0.5, pose=POSE_PALM), SHAPE, t)
+    b.update(_hand(0.3, 0.5, pose=POSE_PALM), SHAPE, t + 0.5)
+    assert b.has_strokes
+    b.update(_hand(0.3, 0.5, pose=POSE_PALM), SHAPE, t + 1.05)
+    assert not b.has_strokes
+
+
+def test_toggle_off_keeps_strokes_and_stops_writing():
+    b = _board()
+    t = _write(b, np.linspace(0.2, 0.3, 8), 0.5)
+    assert b.toggle() is False
+    _write(b, np.linspace(0.5, 0.7, 8), 0.5, t)
+    assert len(b.strokes) == 1
+    assert not _ink(b)[180, int(0.6 * 640)].any()
+
+
+def test_meeting_frame_has_ink_but_no_cursor():
+    b = _board()
+    t = _write(b, np.linspace(0.2, 0.3, 10), 0.5)
+    b.update(_hand(0.8, 0.2, OPEN), SHAPE, t)
+    meeting = _ink(b)
+    preview = b.render_overlay(meeting, t)
+    cx, cy = int(0.8 * 640), int(0.2 * 360)
+    assert meeting[180, int(0.25 * 640)].any()
+    assert not meeting[cy - 6 : cy + 6, cx - 6 : cx + 6].any()
+    assert preview[cy - 6 : cy + 6, cx - 6 : cx + 6].any()
 
 
 def test_strokes_keep_their_colour_after_switching():
-    from instant_transmission.drawing import COLORS
-
     b = _board()
-    b.update(_hand(0.15, 0.3, POSE_DRAW), SHAPE, 0.0)
-    b.update(_hand(0.25, 0.3, POSE_DRAW), SHAPE, 0.03)
-    b.update(_hand(0.25, 0.5, POSE_HOVER), SHAPE, 0.06)
-    b.update(_hand(0.25, 0.7, POSE_HOVER), SHAPE, 0.09)
-    b.set_color(4)  # red
-    b.update(_hand(0.15, 0.7, POSE_DRAW), SHAPE, 0.12)
-    b.update(_hand(0.25, 0.7, POSE_DRAW), SHAPE, 0.15)
-    y1, y2, x = int(0.3 * 180), int(0.7 * 180), int(0.2 * 320)
-    # Brightest pixel across the thin line (edges are anti-aliased).
-    top = b._canvas[y1 - 4 : y1 + 5, x].max(axis=0)
-    bottom = b._canvas[y2 - 4 : y2 + 5, x].max(axis=0)
-    assert tuple(top) == COLORS[0][1]
-    assert tuple(bottom) == COLORS[4][1]
+    t = _write(b, np.linspace(0.15, 0.35, 10), 0.3)
+    b.update(_hand(0.35, 0.3, OPEN), SHAPE, t)
+    b.set_color(4)
+    t = _write(b, np.linspace(0.15, 0.35, 10), 0.7, t + 0.1)
+    b.update(_hand(0.35, 0.7, OPEN), SHAPE, t)
+    ink = _ink(b)
+    x = int(0.22 * 640)
+    top = ink[int(0.3 * 360) - 3 : int(0.3 * 360) + 4, x]
+    bottom = ink[int(0.7 * 360) - 3 : int(0.7 * 360) + 4, x]
+    assert tuple(top[top.sum(axis=1).argmax()]) == COLORS[0][1]
+    assert tuple(bottom[bottom.sum(axis=1).argmax()]) == COLORS[4][1]
 
 
-def test_hovering_a_swatch_picks_its_colour():
+def test_resting_lifted_pen_on_swatch_picks_colour():
+    shape = (720, 1280, 3)
     b = _board(swatch_dwell_seconds=0.5)
-    b.update(_hand(0.5, 0.5, POSE_HOVER), (720, 1280, 3), 0.0)
+    b.update(_hand(0.5, 0.5), shape, 0.0)
     x0, y0, x1, y1 = b._swatch_rects()[2]
     tip = ((x0 + x1) / 2 / 1280, (y0 + y1) / 2 / 720)
-    b.update(_hand(*tip, POSE_HOVER), (720, 1280, 3), 1.0)
-    b.update(_hand(*tip, POSE_HOVER), (720, 1280, 3), 1.3)
-    assert b.color == 0  # not long enough yet
-    b.update(_hand(*tip, POSE_HOVER), (720, 1280, 3), 1.55)
+    b.update(_hand(*tip), shape, 1.0)
+    b.update(_hand(*tip), shape, 1.3)
+    assert b.color == 0
+    b.update(_hand(*tip), shape, 1.55)
     assert b.color == 2
 
 
@@ -184,5 +184,26 @@ def test_colour_flag_and_cycle():
     from instant_transmission.config import parse_args
 
     assert parse_args(["--draw-color", "Red"]).draw_color == 4
-    b = DrawingBoard()
-    assert b.next_color() == "yellow"
+    assert DrawingBoard().next_color() == "yellow"
+
+
+def test_clean_stop_keeps_almost_full_length():
+    b = _board()
+    t = _write(b, np.linspace(0.2, 0.5, 20), 0.5)
+    b.update(_hand(0.5, 0.5, OPEN), SHAPE, t)
+    end_x = max(p[0] for p in b.strokes[0].points)
+    assert end_x >= 0.48 * 640  # lost at most about one frame
+
+
+def test_stroke_keeps_its_start_after_pinch_confirmation():
+    b = _board(pen_down_frames=3)
+    t = _write(b, np.linspace(0.2, 0.4, 12), 0.5)
+    b.update(_hand(0.4, 0.5, OPEN), SHAPE, t)
+    assert min(p[0] for p in b.strokes[0].points) <= 0.2 * 640 + 1
+
+
+def test_unconfirmed_pinch_blip_leaves_nothing():
+    b = _board(pen_down_frames=2)
+    b.update(_hand(0.3, 0.5, PINCH), SHAPE, 0.0)
+    b.update(_hand(0.32, 0.5, OPEN), SHAPE, 0.033)
+    assert not b.has_strokes

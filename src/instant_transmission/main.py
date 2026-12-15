@@ -34,6 +34,7 @@ _QUIT_KEYS = frozenset({ord("q"), ord("Q"), 27})
 _START_CALIBRATION_KEYS = frozenset({ord(" "), 13})  # Space, Enter
 _TOGGLE_DRAWING_KEYS = frozenset({ord("d"), ord("D")})
 _NEXT_COLOR_KEYS = frozenset({ord("c"), ord("C")})
+_UNDO_KEYS = frozenset({ord("z"), ord("Z")})
 _COLOR_KEYS = {ord(str(i + 1)): i for i in range(len(DRAW_COLORS))}
 # A hitch shorter than this still counts in full. Longer stalls (first
 # MediaPipe call, a blocked camera) cannot skip calibration or the teleport.
@@ -225,6 +226,8 @@ def _loop(
             _log.info("Drawing %s", "on" if drawing_board.toggle() else "off")
         if drawing_board is not None and key in _NEXT_COLOR_KEYS:
             _log.info("Colour: %s", drawing_board.next_color())
+        if drawing_board is not None and key in _UNDO_KEYS:
+            drawing_board.undo()
         if drawing_board is not None and key in _COLOR_KEYS:
             drawing_board.set_color(_COLOR_KEYS[key])
         if key in _START_CALIBRATION_KEYS and controller.state == AppState.WAITING:

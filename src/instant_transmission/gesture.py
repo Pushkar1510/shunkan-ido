@@ -43,8 +43,12 @@ FOLDED_REACH = 0.90
 
 # MediaPipe Hands landmark indices.
 _WRIST = 0
+_THUMB_MCP = 2
+_THUMB_IP = 3
+_THUMB_TIP = 4
 _INDEX_MCP = 5
 _INDEX_PIP = 6
+_INDEX_DIP = 7
 _INDEX_TIP = 8
 _MIDDLE_MCP = 9
 _MIDDLE_PIP = 10
@@ -263,6 +267,81 @@ def hand_pose(hand_landmarks: list[_Landmark], image_size: tuple[int, int]) -> s
     return POSE_OTHER
 
 
+def _p3(lm: _Landmark, width: int, height: int) -> tuple[float, float, float]:
+    return (lm.x * width, lm.y * height, getattr(lm, "z", 0.0) * width)
+
+
+def _hand_scale(hand: list[_Landmark], width: int, height: int) -> float:
+    """Wrist to middle-finger PIP in pixels: a size reference for this hand."""
+    return math.dist(_p3(hand[_WRIST], width, height), _p3(hand[_MIDDLE_PIP], width, height))
+
+
+def pinch_ratio(hand_landmarks: list[_Landmark], image_size: tuple[int, int]) -> float:
+    """Thumb tip to the nearest of index tip/DIP/PIP, over hand size.
+
+    Holding an invisible pen (thumb on the side of the index finger) gives a
+    small value, about 0.1-0.25; an open thumb gives 0.5 or more. A clenched
+    fist also brings the thumb near the index, so a folded index returns a
+    large value (not pinching).
+    """
+    if not hand_landmarks or len(hand_landmarks) <= _PINKY_TIP:
+        return float("inf")
+    width, height = image_size
+    if width <= 0 or height <= 0:
+        return float("inf")
+    scale = _hand_scale(hand_landmarks, width, height)
+    if scale < 1e-6:
+        return float("inf")
+    if _ratio_3d(hand_landmarks, _INDEX_PIP, _INDEX_TIP, width, height) < _FIST_INDEX_RATIO:
+        return float("inf")
+    thumb = _p3(hand_landmarks[_THUMB_TIP], width, height)
+    nearest = min(
+        math.dist(thumb, _p3(hand_landmarks[i], width, height))
+        for i in (_INDEX_TIP, _INDEX_DIP, _INDEX_PIP)
+    )
+    return nearest / scale
+
+
+# Below this the index finger is curled into a fist, not holding a pen.
+_FIST_INDEX_RATIO = 0.95
+
+
+def pen_point(hand_landmarks: list[_Landmark]) -> tuple[float, float]:
+    """Normalized point between thumb tip and index tip: the invisible nib."""
+    if not hand_landmarks or len(hand_landmarks) <= _INDEX_TIP:
+        return (0.0, 0.0)
+    t, i = hand_landmarks[_THUMB_TIP], hand_landmarks[_INDEX_TIP]
+    return ((t.x + i.x) / 2, (t.y + i.y) / 2)
+
+
+def is_thumbs_down(hand_landmarks: list[_Landmark], image_size: tuple[int, int]) -> bool:
+    """Thumb pointing down, the other four fingers folded."""
+    if not hand_landmarks or len(hand_landmarks) <= _PINKY_TIP:
+        return False
+    width, height = image_size
+    if width <= 0 or height <= 0:
+        return False
+    scale = _hand_scale(hand_landmarks, width, height)
+    if scale < 1e-6:
+        return False
+    tip = _p3(hand_landmarks[_THUMB_TIP], width, height)
+    mcp = _p3(hand_landmarks[_THUMB_MCP], width, height)
+    # Thumb tip clearly below its base joint, and pointing mostly down.
+    dy = tip[1] - mcp[1]
+    dx = abs(tip[0] - mcp[0])
+    if dy < 0.45 * scale or dy < 1.5 * dx:
+        return False
+    for pip, ftip in (
+        (_INDEX_PIP, _INDEX_TIP),
+        (_MIDDLE_PIP, _MIDDLE_TIP),
+        (_RING_PIP, _RING_TIP),
+        (_PINKY_PIP, _PINKY_TIP),
+    ):
+        if _ratio_3d(hand_landmarks, pip, ftip, width, height) >= _UP_RATIO:
+            return False
+    return True
+
+
 def palm_center(hand_landmarks: list[_Landmark]) -> tuple[float, float]:
     """Return normalized ``(x, y)`` center of the palm from wrist and MCP joints."""
     if not hand_landmarks or len(hand_landmarks) <= _PINKY_MCP:
@@ -280,6 +359,9 @@ class DetectedHand:
     palm_center: tuple[float, float]
     pose: str = POSE_OTHER
     index_tip: tuple[float, float] = (0.0, 0.0)  # normalized (x, y)
+    pinch: float = float("inf")  # thumb-to-index gap / hand size
+    pen_point: tuple[float, float] = (0.0, 0.0)  # normalized nib position
+    thumbs_down: bool = False
 
 
 @dataclass(frozen=True)
@@ -477,6 +559,9 @@ class GestureDetector:
                     palm_center=palm_center(hand),
                     pose=hand_pose(hand, image_size),
                     index_tip=(hand[_INDEX_TIP].x, hand[_INDEX_TIP].y),
+                    pinch=pinch_ratio(hand, image_size),
+                    pen_point=pen_point(hand),
+                    thumbs_down=is_thumbs_down(hand, image_size),
                 )
             )
         return GestureResult(instant_transmission=instant, hands=tuple(detected_hands))
