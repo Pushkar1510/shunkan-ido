@@ -38,6 +38,7 @@ class AppConfig:
     sfx_path: Path = _DEFAULT_SFX
     sfx_enabled: bool = True
     calibration_seconds: float = 4.0
+    auto_background: bool = True
     cooldown_seconds: float = 0.8
     teleport_seconds: float = 0.7
 
@@ -58,6 +59,12 @@ def parse_args(argv: list[str] | None = None) -> AppConfig:
     p.add_argument("--sfx", type=Path, default=_DEFAULT_SFX)
     p.add_argument("--no-sfx", action="store_true")
     p.add_argument("--calibration-seconds", type=float, default=4.0)
+    p.add_argument(
+        "--calibrate",
+        action="store_true",
+        help="Old mode: step out and capture the empty room first "
+        "(default learns the background automatically)",
+    )
     args = p.parse_args(argv)
     return AppConfig(
         camera=args.camera,
@@ -70,4 +77,5 @@ def parse_args(argv: list[str] | None = None) -> AppConfig:
         sfx_path=args.sfx,
         sfx_enabled=not args.no_sfx,
         calibration_seconds=args.calibration_seconds,
+        auto_background=not args.calibrate,
     )

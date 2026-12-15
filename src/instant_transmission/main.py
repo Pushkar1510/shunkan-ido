@@ -15,12 +15,14 @@ import cv2
 import numpy as np
 
 from instant_transmission.audio import SfxPlayer
+from instant_transmission.auto_background import AutoBackground
 from instant_transmission.background import BackgroundCalibrator
 from instant_transmission.capture import CameraCapture
 from instant_transmission.config import AppConfig, parse_args
 from instant_transmission.effects import compose_teleport
 from instant_transmission.gesture import GestureDetector
 from instant_transmission.output import FrameOutput
+from instant_transmission.segmentation import PersonSegmenter
 from instant_transmission.state import AppState, TeleportController
 from instant_transmission.virtual_cam import run_platform_setup
 
@@ -112,7 +114,10 @@ def _display_frame(
     frame: np.ndarray,
     controller: TeleportController,
     calibrator: BackgroundCalibrator,
+    erased: np.ndarray | None = None,
 ) -> np.ndarray:
+    """Pick the output frame. ``erased`` (auto mode) is the live frame with
+    the person removed; when given it replaces the calibrated background."""
     state = controller.state
     if state == AppState.WAITING:
         return _overlay_waiting(frame)
@@ -121,7 +126,7 @@ def _display_frame(
     if state == AppState.VISIBLE:
         return frame
 
-    background = calibrator.background
+    background = erased if erased is not None else calibrator.background
     if background is None:
         return frame
     background = _aligned(background, frame)
@@ -158,6 +163,8 @@ def _loop(
     calibrator: BackgroundCalibrator,
     controller: TeleportController,
     fps: int,
+    segmenter: PersonSegmenter | None = None,
+    auto_bg: AutoBackground | None = None,
 ) -> None:
     # Clock starts after model warmup, so the first live frame does not
     # include graph compilation. ``_clamp_dt`` covers any later stall.
@@ -178,10 +185,17 @@ def _loop(
             if gesture.process(frame) and controller.on_gesture(now):
                 sfx.play()
 
+        erased = None
+        if segmenter is not None and auto_bg is not None:
+            person = segmenter.process(frame)
+            auto_bg.update(frame, person)
+            if controller.state not in (AppState.WAITING, AppState.VISIBLE):
+                erased = auto_bg.erase(frame, person)
+
         # Draw the current teleport frame before update(). A completing
         # update leaves TELEPORTING_* and clears progress in the same call,
         # so the in-progress frame would be skipped if update ran first.
-        display = _display_frame(frame, controller, calibrator)
+        display = _display_frame(frame, controller, calibrator, erased)
         controller.update(now, dt)
         output.send(display)
 
@@ -229,6 +243,7 @@ def run(config: AppConfig) -> int:
     output: FrameOutput | None = None
     gesture: GestureDetector | None = None
     sfx: SfxPlayer | None = None
+    segmenter: PersonSegmenter | None = None
     try:
         capture = CameraCapture(config.camera, config.width, config.height, config.fps)
         output = FrameOutput(
@@ -242,13 +257,26 @@ def run(config: AppConfig) -> int:
         gesture = GestureDetector(should_stop=lambda: _stop_requested)
         _log.info("Loading models…")
         gesture.warmup(config.width, config.height)
+        auto_bg: AutoBackground | None = None
+        if config.auto_background:
+            segmenter = PersonSegmenter(should_stop=lambda: _stop_requested)
+            segmenter.warmup(config.width, config.height)
+            auto_bg = AutoBackground()
         if _stop_requested:
             _log.info("Interrupted during model load")
             return 0
         sfx = SfxPlayer(config.sfx_path, config.sfx_enabled)
         calibrator = BackgroundCalibrator(config.calibration_seconds)
         controller = TeleportController(config.cooldown_seconds, config.teleport_seconds)
-        _loop(capture, output, gesture, sfx, calibrator, controller, config.fps)
+        if auto_bg is not None:
+            # No empty-room capture: go straight to VISIBLE and learn as we go.
+            controller.start_calibration()
+            controller.finish_calibration()
+            _log.info("Auto background on: move around a little so the room behind you is learned")
+        _loop(
+            capture, output, gesture, sfx, calibrator, controller, config.fps,
+            segmenter=segmenter, auto_bg=auto_bg,
+        )
         return 0
     except KeyboardInterrupt:
         _log.info("Interrupted")
@@ -263,6 +291,7 @@ def run(config: AppConfig) -> int:
         _log.exception("Instant Transmission stopped")
         return 1
     finally:
+        _close(segmenter)
         _close(gesture)
         _close(sfx)
         _close(output)

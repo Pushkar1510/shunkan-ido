@@ -32,6 +32,18 @@ The app looks for **`assets/instant_transmission.mp3`** by default. That file is
 
 See [`assets/README.md`](assets/README.md) for drop-in instructions.
 
+## No calibration needed (auto background)
+
+By default the app **no longer asks you to step out of the frame**. A MediaPipe
+person segmenter finds you in every frame, and the room behind you is learned
+while you move around normally. When you vanish, any spot that was never seen
+is filled in with OpenCV inpainting.
+
+Tip: move or lean a little after starting, so the area right behind you gets
+learned. If you sit perfectly still, that patch will look smudgy.
+
+Want the old empty-room capture instead? Run `shunkan-ido --calibrate`.
+
 ## Desktop launcher (Ubuntu)
 
 Brand assets live in `assets/`:
