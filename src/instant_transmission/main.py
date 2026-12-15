@@ -19,6 +19,7 @@ from instant_transmission.auto_background import AutoBackground
 from instant_transmission.background import BackgroundCalibrator
 from instant_transmission.capture import CameraCapture
 from instant_transmission.config import AppConfig, parse_args
+from instant_transmission.drawing import COLORS as DRAW_COLORS
 from instant_transmission.drawing import DrawingBoard
 from instant_transmission.effects import compose_teleport
 from instant_transmission.gesture import GestureDetector
@@ -32,6 +33,8 @@ _log = logging.getLogger(__name__)
 _QUIT_KEYS = frozenset({ord("q"), ord("Q"), 27})
 _START_CALIBRATION_KEYS = frozenset({ord(" "), 13})  # Space, Enter
 _TOGGLE_DRAWING_KEYS = frozenset({ord("d"), ord("D")})
+_NEXT_COLOR_KEYS = frozenset({ord("c"), ord("C")})
+_COLOR_KEYS = {ord(str(i + 1)): i for i in range(len(DRAW_COLORS))}
 # A hitch shorter than this still counts in full. Longer stalls (first
 # MediaPipe call, a blocked camera) cannot skip calibration or the teleport.
 _MIN_DT_CAP_S = 0.1
@@ -220,6 +223,10 @@ def _loop(
             return
         if key in _TOGGLE_DRAWING_KEYS and drawing_board is not None:
             _log.info("Drawing %s", "on" if drawing_board.toggle() else "off")
+        if drawing_board is not None and key in _NEXT_COLOR_KEYS:
+            _log.info("Colour: %s", drawing_board.next_color())
+        if drawing_board is not None and key in _COLOR_KEYS:
+            drawing_board.set_color(_COLOR_KEYS[key])
         if key in _START_CALIBRATION_KEYS and controller.state == AppState.WAITING:
             controller.start_calibration()
 
@@ -281,7 +288,9 @@ def run(config: AppConfig) -> int:
         sfx = SfxPlayer(config.sfx_path, config.sfx_enabled)
         calibrator = BackgroundCalibrator(config.calibration_seconds)
         controller = TeleportController(config.cooldown_seconds, config.teleport_seconds)
-        drawing_board = DrawingBoard()
+        drawing_board = DrawingBoard(
+            stroke_thickness=config.draw_thickness, color=config.draw_color
+        )
         if auto_bg is not None:
             # No empty-room capture: go straight to VISIBLE and learn as we go.
             controller.start_calibration()

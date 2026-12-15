@@ -126,3 +126,63 @@ def test_right_hand_preferred():
     b.update(both, SHAPE, 0.0)
     b.update(both, SHAPE, 0.03)
     assert not b.has_strokes  # right hand is hovering, left is ignored
+
+
+def test_unclear_pose_mid_stroke_does_not_break_line():
+    b = _board(pen_up_grace_frames=3)
+    xs = [0.1, 0.15, 0.2, 0.25, 0.3]
+    poses = [POSE_DRAW, POSE_DRAW, POSE_OTHER, POSE_OTHER, POSE_DRAW]
+    for i, (x, p) in enumerate(zip(xs, poses)):
+        b.update(_hand(x, 0.5, p), SHAPE, i * 0.03)
+    row = b._mask[90]
+    assert (row[int(0.11 * 320) : int(0.29 * 320)] > 0).all()
+
+
+def test_fist_lifts_pen_after_grace():
+    b = _board(pen_up_grace_frames=2)
+    b.update(_hand(0.1, 0.5, POSE_DRAW), SHAPE, 0.0)
+    b.update(_hand(0.12, 0.5, POSE_DRAW), SHAPE, 0.03)
+    for i in range(3):
+        b.update(_hand(0.13, 0.5, POSE_OTHER), SHAPE, 0.06 + i * 0.03)
+    assert not b.pen_down
+    b.update(_hand(0.7, 0.5, POSE_OTHER), SHAPE, 0.2)
+    assert b._mask[90, int(0.5 * 320)] == 0
+
+
+def test_strokes_keep_their_colour_after_switching():
+    from instant_transmission.drawing import COLORS
+
+    b = _board()
+    b.update(_hand(0.15, 0.3, POSE_DRAW), SHAPE, 0.0)
+    b.update(_hand(0.25, 0.3, POSE_DRAW), SHAPE, 0.03)
+    b.update(_hand(0.25, 0.5, POSE_HOVER), SHAPE, 0.06)
+    b.update(_hand(0.25, 0.7, POSE_HOVER), SHAPE, 0.09)
+    b.set_color(4)  # red
+    b.update(_hand(0.15, 0.7, POSE_DRAW), SHAPE, 0.12)
+    b.update(_hand(0.25, 0.7, POSE_DRAW), SHAPE, 0.15)
+    y1, y2, x = int(0.3 * 180), int(0.7 * 180), int(0.2 * 320)
+    # Brightest pixel across the thin line (edges are anti-aliased).
+    top = b._canvas[y1 - 4 : y1 + 5, x].max(axis=0)
+    bottom = b._canvas[y2 - 4 : y2 + 5, x].max(axis=0)
+    assert tuple(top) == COLORS[0][1]
+    assert tuple(bottom) == COLORS[4][1]
+
+
+def test_hovering_a_swatch_picks_its_colour():
+    b = _board(swatch_dwell_seconds=0.5)
+    b.update(_hand(0.5, 0.5, POSE_HOVER), (720, 1280, 3), 0.0)
+    x0, y0, x1, y1 = b._swatch_rects()[2]
+    tip = ((x0 + x1) / 2 / 1280, (y0 + y1) / 2 / 720)
+    b.update(_hand(*tip, POSE_HOVER), (720, 1280, 3), 1.0)
+    b.update(_hand(*tip, POSE_HOVER), (720, 1280, 3), 1.3)
+    assert b.color == 0  # not long enough yet
+    b.update(_hand(*tip, POSE_HOVER), (720, 1280, 3), 1.55)
+    assert b.color == 2
+
+
+def test_colour_flag_and_cycle():
+    from instant_transmission.config import parse_args
+
+    assert parse_args(["--draw-color", "Red"]).draw_color == 4
+    b = DrawingBoard()
+    assert b.next_color() == "yellow"

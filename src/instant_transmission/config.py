@@ -39,6 +39,8 @@ class AppConfig:
     sfx_enabled: bool = True
     calibration_seconds: float = 4.0
     auto_background: bool = True
+    draw_color: int = 0
+    draw_thickness: int = 3
     cooldown_seconds: float = 0.8
     teleport_seconds: float = 0.7
 
@@ -60,12 +62,24 @@ def parse_args(argv: list[str] | None = None) -> AppConfig:
     p.add_argument("--no-sfx", action="store_true")
     p.add_argument("--calibration-seconds", type=float, default=4.0)
     p.add_argument(
+        "--draw-color",
+        default="cyan",
+        help="Starting pen colour: cyan, yellow, pink, green, red, white",
+    )
+    p.add_argument("--draw-thickness", type=int, default=3, help="Pen width in px at 720p")
+    p.add_argument(
         "--calibrate",
         action="store_true",
         help="Old mode: step out and capture the empty room first "
         "(default learns the background automatically)",
     )
     args = p.parse_args(argv)
+    from instant_transmission.drawing import color_index
+
+    try:
+        draw_color = color_index(args.draw_color)
+    except ValueError as exc:
+        p.error(str(exc))
     return AppConfig(
         camera=args.camera,
         width=args.width,
@@ -78,4 +92,6 @@ def parse_args(argv: list[str] | None = None) -> AppConfig:
         sfx_enabled=not args.no_sfx,
         calibration_seconds=args.calibration_seconds,
         auto_background=not args.calibrate,
+        draw_color=draw_color,
+        draw_thickness=max(args.draw_thickness, 1),
     )

@@ -208,3 +208,20 @@ def test_hand_pose_classifies_drawing_controls():
         assert hand_pose(two_fingers, size) == POSE_HOVER
         assert hand_pose(palm, size) == POSE_PALM
         assert hand_pose(fist, size) == POSE_OTHER
+
+
+def test_tilted_index_toward_camera_still_draws():
+    """Writing tilts the finger toward the lens: short in 2D, long in 3D."""
+    from instant_transmission.gesture import POSE_DRAW, hand_pose
+
+    hand = _hand(middle_pip=(0.52, 0.42), middle_tip=(0.52, 0.48))
+    hand[8] = _lm(0.49, 0.36, -0.12)  # tip barely past PIP on screen, nearer camera
+    assert hand_pose(hand, (1280, 720)) == POSE_DRAW
+
+
+def test_loosely_curled_middle_still_draws():
+    from instant_transmission.gesture import POSE_DRAW, hand_pose
+
+    # Middle finger half-curled (tip level with its PIP), not clearly up.
+    hand = _hand(middle_pip=(0.52, 0.40), middle_tip=(0.52, 0.37))
+    assert hand_pose(hand, (1280, 720)) == POSE_DRAW

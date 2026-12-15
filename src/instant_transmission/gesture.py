@@ -195,12 +195,38 @@ POSE_PALM = "palm"  # all four fingers up: hold to clear
 POSE_OTHER = "other"  # fist or anything else: pen up
 
 
+# Finger length tests for air drawing, in 3D (MediaPipe z is roughly on the
+# x scale). Ratio = |wrist->tip| / |wrist->PIP|. A straight finger is about
+# 1.6-1.9, a folded one under 1.0. 3D keeps a finger tilted toward the camera
+# (a natural writing angle) from looking short.
+_UP_RATIO = 1.35  # clearly extended
+_PEN_RATIO = 1.15  # index is "pointing" enough to draw (lenient, allows tilt)
+_PEN_REACH = 1.05  # 2D fallback: index tip just past its PIP
+
+
+def _ratio_3d(hand: list[_Landmark], pip: int, tip: int, width: int, height: int) -> float:
+    def p(i: int) -> tuple[float, float, float]:
+        lm = hand[i]
+        return (lm.x * width, lm.y * height, getattr(lm, "z", 0.0) * width)
+
+    w, pp, tt = p(_WRIST), p(pip), p(tip)
+    base = math.dist(w, pp)
+    if base < 1e-6:
+        return 0.0
+    return math.dist(w, tt) / base
+
+
 def hand_pose(hand_landmarks: list[_Landmark], image_size: tuple[int, int]) -> str:
     """Classify the hand for air drawing. Thumb is ignored.
 
-    A finger counts as up above ``EXTENDED_REACH`` and down below
-    ``FOLDED_REACH``; anything in between is ambiguous and gives ``other``,
-    so a half-curled finger lifts the pen instead of drawing by mistake.
+    - draw: index pointing (tilt allowed), middle/ring/pinky not extended
+    - hover: index and middle clearly extended, ring/pinky not
+    - palm: all four clearly extended
+    - other: anything else (fist, ...)
+
+    The index test is lenient so you can tilt your finger while writing; the
+    other fingers only count when clearly straight, so a loosely curled
+    middle finger still draws.
     """
     if not hand_landmarks or len(hand_landmarks) <= _PINKY_TIP:
         return POSE_OTHER
@@ -208,30 +234,32 @@ def hand_pose(hand_landmarks: list[_Landmark], image_size: tuple[int, int]) -> s
     if width <= 0 or height <= 0:
         return POSE_OTHER
     wrist = _pixel(hand_landmarks[_WRIST], width, height)
-    states = []
-    for pip, tip in (
+    fingers = (
         (_INDEX_PIP, _INDEX_TIP),
         (_MIDDLE_PIP, _MIDDLE_TIP),
         (_RING_PIP, _RING_TIP),
         (_PINKY_PIP, _PINKY_TIP),
-    ):
-        reach = _axis_reach(
-            _pixel(hand_landmarks[tip], width, height),
-            _pixel(hand_landmarks[pip], width, height),
-            wrist,
+    )
+    ratios = []
+    reaches = []
+    for pip, tip in fingers:
+        ratios.append(_ratio_3d(hand_landmarks, pip, tip, width, height))
+        reaches.append(
+            _axis_reach(
+                _pixel(hand_landmarks[tip], width, height),
+                _pixel(hand_landmarks[pip], width, height),
+                wrist,
+            )
         )
-        if reach >= EXTENDED_REACH:
-            states.append(True)
-        elif reach <= FOLDED_REACH:
-            states.append(False)
-        else:
-            states.append(None)
-    if states == [True, False, False, False]:
-        return POSE_DRAW
-    if states == [True, True, False, False]:
-        return POSE_HOVER
-    if states == [True, True, True, True]:
+    up = [r >= _UP_RATIO or a >= EXTENDED_REACH for r, a in zip(ratios, reaches)]
+    index_pointing = ratios[0] >= _PEN_RATIO or reaches[0] >= _PEN_REACH
+
+    if all(up):
         return POSE_PALM
+    if up[0] and up[1] and not up[2] and not up[3]:
+        return POSE_HOVER
+    if index_pointing and not up[1] and not up[2] and not up[3]:
+        return POSE_DRAW
     return POSE_OTHER
 
 
