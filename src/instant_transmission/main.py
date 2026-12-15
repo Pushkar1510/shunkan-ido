@@ -292,7 +292,9 @@ def run(config: AppConfig) -> int:
         calibrator = BackgroundCalibrator(config.calibration_seconds)
         controller = TeleportController(config.cooldown_seconds, config.teleport_seconds)
         drawing_board = DrawingBoard(
-            stroke_thickness=config.draw_thickness, color=config.draw_color
+            stroke_thickness=config.draw_thickness,
+            color=config.draw_color,
+            debug=config.draw_debug,
         )
         if auto_bg is not None:
             # No empty-room capture: go straight to VISIBLE and learn as we go.

@@ -41,6 +41,7 @@ class AppConfig:
     auto_background: bool = True
     draw_color: int = 0
     draw_thickness: int = 3
+    draw_debug: bool = False
     cooldown_seconds: float = 0.8
     teleport_seconds: float = 0.7
 
@@ -68,6 +69,11 @@ def parse_args(argv: list[str] | None = None) -> AppConfig:
     )
     p.add_argument("--draw-thickness", type=int, default=3, help="Pen width in px at 720p")
     p.add_argument(
+        "--draw-debug",
+        action="store_true",
+        help="Show hand tracking / pinch values in the preview",
+    )
+    p.add_argument(
         "--calibrate",
         action="store_true",
         help="Old mode: step out and capture the empty room first "
@@ -94,4 +100,5 @@ def parse_args(argv: list[str] | None = None) -> AppConfig:
         auto_background=not args.calibrate,
         draw_color=draw_color,
         draw_thickness=max(args.draw_thickness, 1),
+        draw_debug=args.draw_debug,
     )

@@ -120,6 +120,8 @@ class DrawingBoard:
         undo_hold_seconds: float = 0.5,
         swatch_dwell_seconds: float = 0.5,
         max_jump_ratio: float = 0.15,
+        lost_grace_seconds: float = 0.25,
+        debug: bool = False,
     ) -> None:
         self.enabled = enabled
         self.stroke_thickness = max(float(stroke_thickness), 1.0)
@@ -135,6 +137,13 @@ class DrawingBoard:
         self.undo_hold_seconds = max(float(undo_hold_seconds), 0.0)
         self.swatch_dwell_seconds = max(float(swatch_dwell_seconds), 0.0)
         self.max_jump_ratio = float(np.clip(max_jump_ratio, 0.02, 1.0))
+        # Motion blur can make the tracker drop the hand for a few frames;
+        # a stroke survives a gap this long and joins up when it is back.
+        self.lost_grace_seconds = max(float(lost_grace_seconds), 0.0)
+        self.debug = debug
+        self._last_seen: float | None = None
+        self._dbg: str = "no hand"
+        self._fps_t: list[float] = []
 
         self.strokes: list[Stroke] = []
         self._active: Stroke | None = None
@@ -406,7 +415,18 @@ class DrawingBoard:
         height, width = frame_shape[:2]
         self._ensure_layers(height, width)
         hand = _pick_hand(result) if self.enabled else None
+        self._fps_t = [t for t in self._fps_t if now - t < 1.0] + [now]
         if hand is None:
+            self._dbg = "no hand"
+            if (
+                self.enabled
+                and self._active is not None
+                and self._last_seen is not None
+                and now - self._last_seen <= self.lost_grace_seconds
+            ):
+                self._dbg = "hand lost (holding stroke)"
+                return  # keep the stroke open; it joins up when the hand is back
+            self._last_seen = None
             self._lift(commit=True)
             self._cursor = None
             self._pose = None
@@ -423,7 +443,13 @@ class DrawingBoard:
             ],
             dtype=np.float32,
         )
-        max_jump = self.max_jump_ratio * float(np.hypot(width, height))
+        # Allow a bigger move after a gap (lost frames / slow frame):
+        # the limit is per 1/30 s of elapsed time.
+        gap = 0.0 if self._last_seen is None else max(now - self._last_seen, 0.0)
+        self._last_seen = now
+        max_jump = (
+            self.max_jump_ratio * float(np.hypot(width, height)) * max(1.0, gap * 30.0)
+        )
         jumped = self._cursor is not None and float(np.hypot(*(raw - self._cursor))) > max_jump
         if self._cursor is None or jumped:
             self._cursor = raw
@@ -448,11 +474,17 @@ class DrawingBoard:
                 self._flash("Undo", now)
             return
 
-        # Pinch with hysteresis decides pen down / up.
+        # Pinch with hysteresis decides pen down / up. A fist is rejected
+        # only when starting: mid-stroke a curled pen grip can look like one.
         if self._pinched:
             self._pinched = hand.pinch < self.pinch_off
         else:
-            self._pinched = hand.pinch < self.pinch_on
+            self._pinched = hand.pinch < self.pinch_on and not hand.fist
+        self._dbg = (
+            f"pinch {hand.pinch:.2f} (on<{self.pinch_on:.2f} off>{self.pinch_off:.2f})"
+            f"{' fist' if hand.fist else ''} pose={hand.pose} "
+            f"{'PEN DOWN' if self._pinched else 'pen up'}"
+        )
         self._pinch_streak = self._pinch_streak + 1 if self._pinched else 0
 
         if not self._pinched or jumped:
@@ -517,7 +549,7 @@ class DrawingBoard:
     def render_overlay(self, frame_bgr: np.ndarray, now: float) -> np.ndarray:
         """Preview-only extras: cursor, hold rings, palette, and hint text."""
         show_banner = now < self._banner_until
-        if not self.enabled and not show_banner:
+        if not self.enabled and not show_banner and not self.debug:
             return frame_bgr
         out = frame_bgr.copy()
         scale = out.shape[0] / _BASE_HEIGHT
@@ -541,6 +573,15 @@ class DrawingBoard:
             else:  # lifted pen: hollow ring in the pen colour
                 cv2.circle(out, c, r, (0, 0, 0), 3, cv2.LINE_AA)
                 cv2.circle(out, c, r, self.stroke_color, 1, cv2.LINE_AA)
+
+        if self.debug:
+            fps = len(self._fps_t)
+            line = f"[debug] {fps} fps | {self._dbg}"
+            org = (int(20 * scale), int(40 * scale))
+            for color, th in (((0, 0, 0), 3), ((0, 255, 255), 1)):
+                cv2.putText(
+                    out, line, org, cv2.FONT_HERSHEY_SIMPLEX, 0.55 * scale, color, th, cv2.LINE_AA
+                )
 
         if show_banner:
             text = self._banner

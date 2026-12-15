@@ -249,7 +249,10 @@ def test_fist_is_not_a_pinch():
     fist = _hand(index_pip=(0.48, 0.42), index_tip=(0.48, 0.50),
                  middle_pip=(0.52, 0.42), middle_tip=(0.52, 0.48))
     fist[4] = _lm(0.48, 0.48)  # thumb resting on curled index
-    assert pinch_ratio(fist, (1280, 720)) == float("inf")
+    from instant_transmission.gesture import is_fist
+
+    assert is_fist(fist, (1280, 720)) is True
+    assert is_fist(_pen_hand((0.50, 0.30)), (1280, 720)) is False
 
 
 def test_thumbs_down_detected():

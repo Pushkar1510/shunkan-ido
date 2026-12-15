@@ -280,9 +280,9 @@ def pinch_ratio(hand_landmarks: list[_Landmark], image_size: tuple[int, int]) ->
     """Thumb tip to the nearest of index tip/DIP/PIP, over hand size.
 
     Holding an invisible pen (thumb on the side of the index finger) gives a
-    small value, about 0.1-0.25; an open thumb gives 0.5 or more. A clenched
-    fist also brings the thumb near the index, so a folded index returns a
-    large value (not pinching).
+    small value, about 0.1-0.25; an open thumb gives 0.5 or more. A fist also
+    brings the thumb near the index: check ``is_fist`` before starting a
+    stroke (but not mid-stroke, where a curled pen grip can look similar).
     """
     if not hand_landmarks or len(hand_landmarks) <= _PINKY_TIP:
         return float("inf")
@@ -291,8 +291,6 @@ def pinch_ratio(hand_landmarks: list[_Landmark], image_size: tuple[int, int]) ->
         return float("inf")
     scale = _hand_scale(hand_landmarks, width, height)
     if scale < 1e-6:
-        return float("inf")
-    if _ratio_3d(hand_landmarks, _INDEX_PIP, _INDEX_TIP, width, height) < _FIST_INDEX_RATIO:
         return float("inf")
     thumb = _p3(hand_landmarks[_THUMB_TIP], width, height)
     nearest = min(
@@ -304,6 +302,16 @@ def pinch_ratio(hand_landmarks: list[_Landmark], image_size: tuple[int, int]) ->
 
 # Below this the index finger is curled into a fist, not holding a pen.
 _FIST_INDEX_RATIO = 0.95
+
+
+def is_fist(hand_landmarks: list[_Landmark], image_size: tuple[int, int]) -> bool:
+    """Index finger curled tight into the palm."""
+    if not hand_landmarks or len(hand_landmarks) <= _PINKY_TIP:
+        return False
+    width, height = image_size
+    if width <= 0 or height <= 0:
+        return False
+    return _ratio_3d(hand_landmarks, _INDEX_PIP, _INDEX_TIP, width, height) < _FIST_INDEX_RATIO
 
 
 def pen_point(hand_landmarks: list[_Landmark]) -> tuple[float, float]:
@@ -362,6 +370,7 @@ class DetectedHand:
     pinch: float = float("inf")  # thumb-to-index gap / hand size
     pen_point: tuple[float, float] = (0.0, 0.0)  # normalized nib position
     thumbs_down: bool = False
+    fist: bool = False
 
 
 @dataclass(frozen=True)
@@ -485,6 +494,11 @@ class GestureDetector:
                     base_options=BaseOptions(model_asset_path=str(hand_path)),
                     running_mode=VisionTaskRunningMode.VIDEO,
                     num_hands=2,
+                    # Defaults (0.5) drop a fast-moving, motion-blurred or
+                    # pinched hand; these keep tracking it through the move.
+                    min_hand_detection_confidence=0.4,
+                    min_hand_presence_confidence=0.3,
+                    min_tracking_confidence=0.3,
                 )
             )
             face = FaceLandmarker.create_from_options(
@@ -562,6 +576,7 @@ class GestureDetector:
                     pinch=pinch_ratio(hand, image_size),
                     pen_point=pen_point(hand),
                     thumbs_down=is_thumbs_down(hand, image_size),
+                    fist=is_fist(hand, image_size),
                 )
             )
         return GestureResult(instant_transmission=instant, hands=tuple(detected_hands))

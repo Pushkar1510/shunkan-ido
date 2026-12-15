@@ -207,3 +207,50 @@ def test_unconfirmed_pinch_blip_leaves_nothing():
     b.update(_hand(0.3, 0.5, PINCH), SHAPE, 0.0)
     b.update(_hand(0.32, 0.5, OPEN), SHAPE, 0.033)
     assert not b.has_strokes
+
+
+def test_stroke_survives_brief_tracking_loss_and_joins_up():
+    b = _board(lost_grace_seconds=0.25)
+    t = _write(b, np.linspace(0.2, 0.3, 6), 0.5)
+    b.update(GestureResult(), SHAPE, t)  # hand lost (motion blur)
+    b.update(GestureResult(), SHAPE, t + 0.033)
+    assert b.pen_down
+    t = _write(b, np.linspace(0.36, 0.45, 6), 0.5, t + 0.066)
+    b.update(_hand(0.45, 0.5, OPEN), SHAPE, t)
+    assert len(b.strokes) == 1
+    assert _ink(b)[180, int(0.33 * 640)].any()  # the gap is joined
+
+
+def test_long_tracking_loss_ends_the_stroke():
+    b = _board(lost_grace_seconds=0.25)
+    t = _write(b, np.linspace(0.2, 0.3, 6), 0.5)
+    b.update(GestureResult(), SHAPE, t)
+    b.update(GestureResult(), SHAPE, t + 0.4)
+    assert not b.pen_down
+    assert len(b.strokes) == 1
+
+
+def test_fast_move_after_dropped_frames_does_not_break_stroke():
+    b = _board()
+    t = _write(b, np.linspace(0.1, 0.2, 5), 0.5)
+    # 4 frames dropped while moving fast: 0.2 -> 0.45 is beyond one frame's limit.
+    t = _write(b, [0.45, 0.48], 0.5, t + 0.13)
+    assert len(b.strokes) == 0 and b.pen_down
+
+
+def test_curled_pen_grip_mid_stroke_keeps_writing():
+    b = _board()
+    t = _write(b, np.linspace(0.2, 0.3, 5), 0.5)
+    fisty = GestureResult(hands=(DetectedHand("Right", False, (0.32, 0.5), POSE_OTHER,
+                                              (0.32, 0.5), PINCH, (0.32, 0.5), False, True),))
+    b.update(fisty, SHAPE, t)
+    assert b.pen_down
+
+
+def test_fist_does_not_start_a_stroke():
+    b = _board()
+    fist = GestureResult(hands=(DetectedHand("Right", False, (0.3, 0.5), POSE_OTHER,
+                                             (0.3, 0.5), PINCH, (0.3, 0.5), False, True),))
+    for i in range(5):
+        b.update(fist, SHAPE, i * 0.033)
+    assert not b.has_strokes
