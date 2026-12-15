@@ -13,7 +13,7 @@ PINCH = 0.1
 OPEN = 0.8
 
 
-def _hand(x, y, pinch=OPEN, pose=POSE_OTHER, thumbs_down=False, handedness="Right"):
+def _hand(x, y, pinch=OPEN, pose=POSE_OTHER, thumbs_down=False, handedness="Right", ok=False):
     return GestureResult(
         hands=(
             DetectedHand(
@@ -25,12 +25,14 @@ def _hand(x, y, pinch=OPEN, pose=POSE_OTHER, thumbs_down=False, handedness="Righ
                 pinch=pinch,
                 pen_point=(x, y),
                 thumbs_down=thumbs_down,
+                ok_sign=ok,
             ),
         )
     )
 
 
 def _board(**kw):
+    kw.setdefault("enabled", True)
     kw.setdefault("smoothing", 1.0)
     kw.setdefault("pen_down_frames", 1)
     return DrawingBoard(**kw)
@@ -131,13 +133,17 @@ def test_open_palm_held_clears():
     assert not b.has_strokes
 
 
-def test_toggle_off_keeps_strokes_and_stops_writing():
+def test_toggle_off_hides_strokes_and_on_brings_them_back():
     b = _board()
     t = _write(b, np.linspace(0.2, 0.3, 8), 0.5)
     assert b.toggle() is False
     _write(b, np.linspace(0.5, 0.7, 8), 0.5, t)
     assert len(b.strokes) == 1
-    assert not _ink(b)[180, int(0.6 * 640)].any()
+    assert not _ink(b).any()  # hidden while off
+    b.toggle()
+    ink = _ink(b)
+    assert ink[180, int(0.25 * 640)].any()  # back
+    assert not ink[180, int(0.6 * 640)].any()  # nothing written while off
 
 
 def test_meeting_frame_has_ink_but_no_cursor():
@@ -254,3 +260,47 @@ def test_fist_does_not_start_a_stroke():
     for i in range(5):
         b.update(fist, SHAPE, i * 0.033)
     assert not b.has_strokes
+
+
+def _ok(b, t, seconds, x=0.5, y=0.5):
+    n = int(seconds / 0.033)
+    for k in range(n + 1):
+        b.update(_hand(x, y, PINCH, ok=True), SHAPE, t + k * 0.033)
+    return t + n * 0.033 + 0.033
+
+
+def test_starts_off_and_ok_sign_turns_it_on():
+    b = DrawingBoard(smoothing=1.0, pen_down_frames=1)
+    assert b.enabled is False
+    t = _write(b, np.linspace(0.2, 0.3, 6), 0.5)
+    assert not b.has_strokes  # off: pinching draws nothing
+    t = _ok(b, t, 0.3)
+    assert b.enabled is False  # not held long enough
+    t = _ok(b, t, 0.6)
+    assert b.enabled is True
+
+
+def test_ok_sign_must_be_released_before_toggling_again():
+    b = DrawingBoard(smoothing=1.0, pen_down_frames=1)
+    t = _ok(b, 0.0, 2.0)  # held for 2 s: toggles once only
+    assert b.enabled is True
+    b.update(_hand(0.5, 0.5), SHAPE, t)  # release
+    _ok(b, t + 0.1, 0.6)
+    assert b.enabled is False
+
+
+def test_ok_sign_does_not_leave_a_dot_while_forming():
+    b = _board()
+    # Thumb meets index (looks like a pinch) a frame before the OK is clear.
+    b.update(_hand(0.5, 0.5, PINCH), SHAPE, 0.0)
+    b.update(_hand(0.5, 0.5, PINCH), SHAPE, 0.033)
+    _ok(b, 0.066, 0.6)
+    assert not b.has_strokes
+    assert b.enabled is False
+
+
+def test_ok_sign_hold_shows_progress_in_preview_even_when_off():
+    b = DrawingBoard()
+    _ok(b, 0.0, 0.2)
+    frame = np.zeros(SHAPE, np.uint8)
+    assert b.render_overlay(frame, 0.2).any()

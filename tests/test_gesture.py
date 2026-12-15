@@ -266,3 +266,19 @@ def test_thumbs_down_detected():
     assert is_thumbs_down(hand, (1280, 720)) is True
     hand[4] = _lm(0.45, 0.35)  # thumbs up
     assert is_thumbs_down(hand, (1280, 720)) is False
+
+
+def test_ok_sign_vs_writing_pinch():
+    from instant_transmission.gesture import is_ok_sign
+
+    # OK: thumb tip on index tip, middle/ring/pinky straight up.
+    ok = _hand(ring_pip=(0.54, 0.40), ring_tip=(0.54, 0.26),
+               pinky_pip=(0.56, 0.41), pinky_tip=(0.56, 0.27),
+               index_pip=(0.47, 0.42), index_tip=(0.45, 0.40))
+    ok[4] = _lm(0.45, 0.41)
+    assert is_ok_sign(ok, (1280, 720)) is True
+    # Pen grip: same thumb contact but the back fingers are curled.
+    assert is_ok_sign(_pen_hand((0.50, 0.30)), (1280, 720)) is False
+    # Thumb away from the index: not OK.
+    ok[4] = _lm(0.30, 0.50)
+    assert is_ok_sign(ok, (1280, 720)) is False

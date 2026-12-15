@@ -314,6 +314,43 @@ def is_fist(hand_landmarks: list[_Landmark], image_size: tuple[int, int]) -> boo
     return _ratio_3d(hand_landmarks, _INDEX_PIP, _INDEX_TIP, width, height) < _FIST_INDEX_RATIO
 
 
+# OK sign: thumb tip and index tip touching (gap under this, over hand size).
+_OK_TOUCH = 0.35
+
+
+def is_ok_sign(hand_landmarks: list[_Landmark], image_size: tuple[int, int]) -> bool:
+    """Thumb and index tips touching in a ring; middle, ring, pinky straight.
+
+    The straight back three fingers are what set it apart from the writing
+    pinch, where they are curled.
+    """
+    if not hand_landmarks or len(hand_landmarks) <= _PINKY_TIP:
+        return False
+    width, height = image_size
+    if width <= 0 or height <= 0:
+        return False
+    scale = _hand_scale(hand_landmarks, width, height)
+    if scale < 1e-6:
+        return False
+    gap = math.dist(
+        _p3(hand_landmarks[_THUMB_TIP], width, height),
+        _p3(hand_landmarks[_INDEX_TIP], width, height),
+    )
+    if gap / scale >= _OK_TOUCH:
+        return False
+    wrist = _pixel(hand_landmarks[_WRIST], width, height)
+    for pip, tip in ((_MIDDLE_PIP, _MIDDLE_TIP), (_RING_PIP, _RING_TIP), (_PINKY_PIP, _PINKY_TIP)):
+        ratio = _ratio_3d(hand_landmarks, pip, tip, width, height)
+        reach = _axis_reach(
+            _pixel(hand_landmarks[tip], width, height),
+            _pixel(hand_landmarks[pip], width, height),
+            wrist,
+        )
+        if ratio < _UP_RATIO and reach < EXTENDED_REACH:
+            return False
+    return True
+
+
 def pen_point(hand_landmarks: list[_Landmark]) -> tuple[float, float]:
     """Normalized point between thumb tip and index tip: the invisible nib."""
     if not hand_landmarks or len(hand_landmarks) <= _INDEX_TIP:
@@ -371,6 +408,7 @@ class DetectedHand:
     pen_point: tuple[float, float] = (0.0, 0.0)  # normalized nib position
     thumbs_down: bool = False
     fist: bool = False
+    ok_sign: bool = False
 
 
 @dataclass(frozen=True)
@@ -577,6 +615,7 @@ class GestureDetector:
                     pen_point=pen_point(hand),
                     thumbs_down=is_thumbs_down(hand, image_size),
                     fist=is_fist(hand, image_size),
+                    ok_sign=is_ok_sign(hand, image_size),
                 )
             )
         return GestureResult(instant_transmission=instant, hands=tuple(detected_hands))

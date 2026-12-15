@@ -46,16 +46,17 @@ Want the old empty-room capture instead? Run `shunkan-ido --calibrate`.
 
 ## Air writing
 
-Write on the video with an invisible pen. Strokes go to the meeting; the
+Write on the video with an invisible pen. While it is off, nothing is drawn
+and your writing is hidden; it comes back when you turn it on again. Strokes go to the meeting; the
 cursor, colour palette and hints show only in your local preview.
 
 | Hand / key | Action |
 |---|---|
+| 👌 OK sign, hold ~0.5 s (or `D`) | Turn air writing on / off. It starts **off** |
 | Pinch (thumb on the side of your index finger, like holding a pen) | Write. Open the thumb to lift the pen |
 | Open palm, hold ~1 s | Clear everything |
 | Thumbs down, hold ~0.5 s, or `Z` | Undo the last stroke |
 | Rest the lifted pen on a swatch (top right) ~0.5 s, `1`-`6`, or `C` | Change colour |
-| `D` | Turn writing on/off |
 
 The little flick your hand makes when letting go is trimmed off each stroke,
 so a P stays a P. Start with `--draw-color pink` or `--draw-thickness 2`.

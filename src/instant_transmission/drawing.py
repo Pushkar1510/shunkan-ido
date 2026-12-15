@@ -2,13 +2,17 @@
 
 Controls (right hand preferred when both are up):
 
+- OK sign held ~0.5 s        -> turn air writing on / off (starts off).
 - Pinch (thumb on the side of the index finger, like holding a pen)
                              -> pen down: writes. Open the thumb to lift.
 - Open palm held ~1 s        -> clear everything.
 - Thumbs-down held ~0.5 s    -> undo the last stroke (or press Z).
 - Colours: rest the lifted pen on a swatch (top right of the preview) for
   half a second, press 1-6, or press C to cycle.
-- ``D`` key in the preview   -> turn writing on/off.
+- ``D`` key in the preview   -> same as the OK sign.
+
+While off, nothing is drawn and existing strokes are hidden (not deleted);
+they come back when writing is turned on again.
 
 Paper feel:
 
@@ -108,7 +112,7 @@ class DrawingBoard:
     def __init__(
         self,
         *,
-        enabled: bool = True,
+        enabled: bool = False,
         stroke_thickness: int = 3,
         color: int = 0,
         smoothing: float = 0.5,
@@ -118,6 +122,7 @@ class DrawingBoard:
         tail_trim_seconds: float = 0.12,
         clear_hold_seconds: float = 1.0,
         undo_hold_seconds: float = 0.5,
+        toggle_hold_seconds: float = 0.5,
         swatch_dwell_seconds: float = 0.5,
         max_jump_ratio: float = 0.15,
         lost_grace_seconds: float = 0.25,
@@ -135,6 +140,7 @@ class DrawingBoard:
         self.tail_trim_seconds = max(float(tail_trim_seconds), 0.0)
         self.clear_hold_seconds = max(float(clear_hold_seconds), 0.0)
         self.undo_hold_seconds = max(float(undo_hold_seconds), 0.0)
+        self.toggle_hold_seconds = max(float(toggle_hold_seconds), 0.0)
         self.swatch_dwell_seconds = max(float(swatch_dwell_seconds), 0.0)
         self.max_jump_ratio = float(np.clip(max_jump_ratio, 0.02, 1.0))
         # Motion blur can make the tracker drop the hand for a few frames;
@@ -160,8 +166,9 @@ class DrawingBoard:
         self._pending: list[tuple[float, float, float]] = []
         self._last_width: float | None = None
         self._pose: str | None = None
-        self._holds: dict[str, float | None] = {"clear": None, "undo": None}
-        self._fired: dict[str, bool] = {"clear": False, "undo": False}
+        self._holds: dict[str, float | None] = {"clear": None, "undo": None, "toggle": None}
+        self._fired: dict[str, bool] = {"clear": False, "undo": False, "toggle": False}
+        self._toggle_progress = 0.0
         self._clear_progress = 0.0
         self._undo_progress = 0.0
         self._swatch_hover: int | None = None
@@ -191,7 +198,7 @@ class DrawingBoard:
         return COLORS[self.color][0]
 
     def toggle(self) -> bool:
-        """Turn writing on/off. Strokes stay on screen until cleared."""
+        """Turn writing on/off. Strokes are hidden while off, not deleted."""
         self._lift(commit=True)
         self.enabled = not self.enabled
         self._cursor = None
@@ -414,8 +421,37 @@ class DrawingBoard:
     def update(self, result: GestureResult, frame_shape: tuple[int, ...], now: float) -> None:
         height, width = frame_shape[:2]
         self._ensure_layers(height, width)
-        hand = _pick_hand(result) if self.enabled else None
         self._fps_t = [t for t in self._fps_t if now - t < 1.0] + [now]
+        seen = _pick_hand(result)
+
+        # OK sign held: toggle on/off. Checked even while off. Must be
+        # released before it can toggle again.
+        ok = seen is not None and seen.ok_sign
+        self._toggle_progress, do_toggle = self._hold(
+            "toggle", ok, self.toggle_hold_seconds, now
+        )
+        if ok:
+            # Forming the OK ring brings thumb to index, which can look like
+            # a pinch for a frame or two: drop a stroke that only just began.
+            active = self._active
+            short = active is not None and (
+                len(active.points) < 2 or now - active.points[0][2] < 0.3
+            )
+            self._lift(commit=not short)
+            if seen is not None:
+                self._cursor = np.array(
+                    [seen.pen_point[0] * width, seen.pen_point[1] * height], np.float32
+                )
+            self._dbg = "OK sign"
+            if do_toggle:
+                on = self.toggle()
+                self._cursor = np.array(
+                    [seen.pen_point[0] * width, seen.pen_point[1] * height], np.float32
+                )
+                self._flash("Air writing ON" if on else "Air writing OFF", now)
+            return
+
+        hand = seen if self.enabled else None
         if hand is None:
             self._dbg = "no hand"
             if (
@@ -539,6 +575,8 @@ class DrawingBoard:
         """Frame with the writing on it. This is what the meeting sees."""
         if self._canvas is None or self._canvas.shape[:2] != frame_bgr.shape[:2]:
             return frame_bgr
+        if not self.enabled:
+            return frame_bgr  # hidden while off
         out = frame_bgr
         if self.strokes:
             out = self._composite(out, self._canvas, self._mask)
@@ -549,7 +587,8 @@ class DrawingBoard:
     def render_overlay(self, frame_bgr: np.ndarray, now: float) -> np.ndarray:
         """Preview-only extras: cursor, hold rings, palette, and hint text."""
         show_banner = now < self._banner_until
-        if not self.enabled and not show_banner and not self.debug:
+        toggling = self._toggle_progress > 0
+        if not self.enabled and not show_banner and not self.debug and not toggling:
             return frame_bgr
         out = frame_bgr.copy()
         scale = out.shape[0] / _BASE_HEIGHT
@@ -557,10 +596,10 @@ class DrawingBoard:
         if self.enabled:
             self._draw_palette(out, now)
 
-        if self.enabled and self._cursor is not None:
+        if (self.enabled or toggling) and self._cursor is not None:
             c = (int(round(self._cursor[0])), int(round(self._cursor[1])))
             r = max(int(7 * scale), 3)
-            progress = max(self._clear_progress, self._undo_progress)
+            progress = max(self._clear_progress, self._undo_progress, self._toggle_progress)
             if progress > 0:
                 ring = max(int(34 * scale), 12)
                 cv2.circle(out, c, ring, (0, 0, 0), 4, cv2.LINE_AA)
@@ -586,7 +625,7 @@ class DrawingBoard:
         if show_banner:
             text = self._banner
         elif self.enabled:
-            text = "Write: pinch | Clear: hold palm | Undo: thumbs down / Z | Colour: 1-6/C | D: off"
+            text = "Write: pinch | Clear: hold palm | Undo: thumbs down / Z | Colour: 1-6/C | Off: OK sign"
         else:
             text = ""
         if text:
