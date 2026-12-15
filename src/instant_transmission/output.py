@@ -95,14 +95,22 @@ class FrameOutput:
             format_setup_guidance(open_failed=True),
         )
 
-    def send(self, frame_bgr: np.ndarray) -> None:
-        frame = frame_bgr
+    def _fit(self, frame: np.ndarray) -> np.ndarray:
         height, width = frame.shape[:2]
         if width != self._width or height != self._height:
-            frame = cv2.resize(frame, (self._width, self._height))
+            return cv2.resize(frame, (self._width, self._height))
+        return frame
+
+    def send(self, frame_bgr: np.ndarray, preview: np.ndarray | None = None) -> None:
+        """Send ``frame_bgr`` to the virtual camera.
+
+        The preview window shows ``preview`` when given (local-only overlays),
+        otherwise the same frame.
+        """
+        frame = self._fit(frame_bgr)
 
         if self._show_preview:
-            cv2.imshow(_PREVIEW_WINDOW, frame)
+            cv2.imshow(_PREVIEW_WINDOW, frame if preview is None else self._fit(preview))
 
         if self._sink is None:
             return

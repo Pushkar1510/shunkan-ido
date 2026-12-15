@@ -1,5 +1,11 @@
 from types import SimpleNamespace
-from instant_transmission.gesture import is_instant_transmission
+from instant_transmission.gesture import (
+    DetectedHand,
+    GestureResult,
+    is_instant_transmission,
+    is_open_palm,
+    palm_center,
+)
 
 
 def _lm(x: float, y: float, z: float = 0.0):
@@ -147,3 +153,58 @@ def test_cached_model_skips_download(monkeypatch, tmp_path):
     monkeypatch.setattr(gesture.urllib.request, "urlopen", boom)
     monkeypatch.setattr(gesture, "_MODEL_DIR", tmp_path)
     assert gesture._cached_model("https://example.invalid/hand.task", "hand_landmarker.task") == dest
+
+
+def test_is_open_palm_accepts_all_fingers_extended():
+    hand = _hand(
+        ring_pip=(0.54, 0.40),
+        ring_tip=(0.54, 0.26),
+        pinky_pip=(0.56, 0.41),
+        pinky_tip=(0.56, 0.27),
+    )
+    for image_size in _SIZES:
+        assert is_open_palm(hand, image_size) is True
+
+
+def test_is_open_palm_rejects_folded_fingers():
+    hand = _hand()
+    for image_size in _SIZES:
+        assert is_open_palm(hand, image_size) is False
+
+
+def test_palm_center_averages_wrist_and_mcp_joints():
+    hand = _hand(wrist=(0.4, 0.6))
+    for idx, x, y in ((5, 0.3, 0.4), (9, 0.4, 0.4), (13, 0.5, 0.4), (17, 0.6, 0.4)):
+        hand[idx] = _lm(x, y)
+    cx, cy = palm_center(hand)
+    assert abs(cx - 0.44) < 1e-6
+    assert abs(cy - 0.44) < 1e-6
+
+
+def test_gesture_result_prefers_right_open_palm():
+    left = DetectedHand(handedness="Left", is_open_palm=True, palm_center=(0.2, 0.5))
+    right = DetectedHand(handedness="Right", is_open_palm=True, palm_center=(0.7, 0.5))
+    res = GestureResult(instant_transmission=False, hands=(left, right))
+    assert res.right_open_palm == right
+    assert res.primary_hand == right
+    only_left = GestureResult(instant_transmission=False, hands=(left,))
+    assert only_left.right_open_palm is None
+    assert only_left.primary_hand == left
+
+
+def test_hand_pose_classifies_drawing_controls():
+    from instant_transmission.gesture import (
+        POSE_DRAW, POSE_HOVER, POSE_OTHER, POSE_PALM, hand_pose,
+    )
+
+    index_only = _hand(middle_pip=(0.52, 0.42), middle_tip=(0.52, 0.48))
+    two_fingers = _hand()
+    palm = _hand(ring_pip=(0.54, 0.40), ring_tip=(0.54, 0.26),
+                 pinky_pip=(0.56, 0.41), pinky_tip=(0.56, 0.27))
+    fist = _hand(index_pip=(0.48, 0.42), index_tip=(0.48, 0.48),
+                 middle_pip=(0.52, 0.42), middle_tip=(0.52, 0.48))
+    for size in _SIZES:
+        assert hand_pose(index_only, size) == POSE_DRAW
+        assert hand_pose(two_fingers, size) == POSE_HOVER
+        assert hand_pose(palm, size) == POSE_PALM
+        assert hand_pose(fist, size) == POSE_OTHER

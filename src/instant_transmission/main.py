@@ -19,6 +19,7 @@ from instant_transmission.auto_background import AutoBackground
 from instant_transmission.background import BackgroundCalibrator
 from instant_transmission.capture import CameraCapture
 from instant_transmission.config import AppConfig, parse_args
+from instant_transmission.drawing import DrawingBoard
 from instant_transmission.effects import compose_teleport
 from instant_transmission.gesture import GestureDetector
 from instant_transmission.output import FrameOutput
@@ -30,6 +31,7 @@ _log = logging.getLogger(__name__)
 
 _QUIT_KEYS = frozenset({ord("q"), ord("Q"), 27})
 _START_CALIBRATION_KEYS = frozenset({ord(" "), 13})  # Space, Enter
+_TOGGLE_DRAWING_KEYS = frozenset({ord("d"), ord("D")})
 # A hitch shorter than this still counts in full. Longer stalls (first
 # MediaPipe call, a blocked camera) cannot skip calibration or the teleport.
 _MIN_DT_CAP_S = 0.1
@@ -165,6 +167,7 @@ def _loop(
     fps: int,
     segmenter: PersonSegmenter | None = None,
     auto_bg: AutoBackground | None = None,
+    drawing_board: DrawingBoard | None = None,
 ) -> None:
     # Clock starts after model warmup, so the first live frame does not
     # include graph compilation. ``_clamp_dt`` covers any later stall.
@@ -182,8 +185,11 @@ def _loop(
             if calibrator.update(frame, dt):
                 controller.finish_calibration()
         elif state in (AppState.VISIBLE, AppState.VANISHED):
-            if gesture.process(frame) and controller.on_gesture(now):
+            result = gesture.detect(frame)
+            if result.instant_transmission and controller.on_gesture(now):
                 sfx.play()
+            if drawing_board is not None:
+                drawing_board.update(result, frame.shape, now)
 
         erased = None
         if segmenter is not None and auto_bg is not None:
@@ -196,8 +202,13 @@ def _loop(
         # update leaves TELEPORTING_* and clears progress in the same call,
         # so the in-progress frame would be skipped if update ran first.
         display = _display_frame(frame, controller, calibrator, erased)
+        preview = None
+        if drawing_board is not None and state not in (AppState.WAITING, AppState.CALIBRATING):
+            # Strokes go to the meeting; cursor and hints stay in the preview.
+            display = drawing_board.render_strokes(display)
+            preview = drawing_board.render_overlay(display, now)
         controller.update(now, dt)
-        output.send(display)
+        output.send(display, preview=preview)
 
         # Qt's waitKey can replace the SIGINT handler, so put ours back
         # every frame. A tap that lands inside waitKey is caught on the
@@ -207,6 +218,8 @@ def _loop(
         _arm_stop_signals()
         if key in _QUIT_KEYS or _stop_requested:
             return
+        if key in _TOGGLE_DRAWING_KEYS and drawing_board is not None:
+            _log.info("Drawing %s", "on" if drawing_board.toggle() else "off")
         if key in _START_CALIBRATION_KEYS and controller.state == AppState.WAITING:
             controller.start_calibration()
 
@@ -268,6 +281,7 @@ def run(config: AppConfig) -> int:
         sfx = SfxPlayer(config.sfx_path, config.sfx_enabled)
         calibrator = BackgroundCalibrator(config.calibration_seconds)
         controller = TeleportController(config.cooldown_seconds, config.teleport_seconds)
+        drawing_board = DrawingBoard()
         if auto_bg is not None:
             # No empty-room capture: go straight to VISIBLE and learn as we go.
             controller.start_calibration()
@@ -275,7 +289,7 @@ def run(config: AppConfig) -> int:
             _log.info("Auto background on: move around a little so the room behind you is learned")
         _loop(
             capture, output, gesture, sfx, calibrator, controller, config.fps,
-            segmenter=segmenter, auto_bg=auto_bg,
+            segmenter=segmenter, auto_bg=auto_bg, drawing_board=drawing_board,
         )
         return 0
     except KeyboardInterrupt:

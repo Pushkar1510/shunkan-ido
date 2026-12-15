@@ -23,6 +23,7 @@ import math
 import time
 import urllib.request
 from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
 
@@ -42,14 +43,19 @@ FOLDED_REACH = 0.90
 
 # MediaPipe Hands landmark indices.
 _WRIST = 0
+_INDEX_MCP = 5
 _INDEX_PIP = 6
 _INDEX_TIP = 8
+_MIDDLE_MCP = 9
 _MIDDLE_PIP = 10
 _MIDDLE_TIP = 12
+_RING_MCP = 13
 _RING_PIP = 14
 _RING_TIP = 16
+_PINKY_MCP = 17
 _PINKY_PIP = 18
 _PINKY_TIP = 20
+_PALM_INDICES = (_WRIST, _INDEX_MCP, _MIDDLE_MCP, _RING_MCP, _PINKY_MCP)
 # MediaPipe Face Mesh / Face Landmarker forehead landmark.
 _FOREHEAD = 10
 
@@ -156,6 +162,116 @@ def is_instant_transmission(
     if _baseline_distance(index_tip, middle_tip, width, height) > FINGER_TOGETHER_DIST:
         return False
     return True
+
+
+def is_open_palm(hand_landmarks: list[_Landmark], image_size: tuple[int, int]) -> bool:
+    """Return True when index, middle, ring, and pinky fingers are all extended."""
+    if not hand_landmarks or len(hand_landmarks) <= _PINKY_TIP:
+        return False
+    width, height = image_size
+    if width <= 0 or height <= 0:
+        return False
+    wrist = _pixel(hand_landmarks[_WRIST], width, height)
+    fingers = (
+        (_INDEX_PIP, _INDEX_TIP),
+        (_MIDDLE_PIP, _MIDDLE_TIP),
+        (_RING_PIP, _RING_TIP),
+        (_PINKY_PIP, _PINKY_TIP),
+    )
+    return all(
+        _axis_reach(
+            _pixel(hand_landmarks[tip], width, height),
+            _pixel(hand_landmarks[pip], width, height),
+            wrist,
+        )
+        >= EXTENDED_REACH
+        for pip, tip in fingers
+    )
+
+
+POSE_DRAW = "draw"  # only the index finger up: pen down
+POSE_HOVER = "hover"  # index + middle up: pen up, cursor still follows
+POSE_PALM = "palm"  # all four fingers up: hold to clear
+POSE_OTHER = "other"  # fist or anything else: pen up
+
+
+def hand_pose(hand_landmarks: list[_Landmark], image_size: tuple[int, int]) -> str:
+    """Classify the hand for air drawing. Thumb is ignored.
+
+    A finger counts as up above ``EXTENDED_REACH`` and down below
+    ``FOLDED_REACH``; anything in between is ambiguous and gives ``other``,
+    so a half-curled finger lifts the pen instead of drawing by mistake.
+    """
+    if not hand_landmarks or len(hand_landmarks) <= _PINKY_TIP:
+        return POSE_OTHER
+    width, height = image_size
+    if width <= 0 or height <= 0:
+        return POSE_OTHER
+    wrist = _pixel(hand_landmarks[_WRIST], width, height)
+    states = []
+    for pip, tip in (
+        (_INDEX_PIP, _INDEX_TIP),
+        (_MIDDLE_PIP, _MIDDLE_TIP),
+        (_RING_PIP, _RING_TIP),
+        (_PINKY_PIP, _PINKY_TIP),
+    ):
+        reach = _axis_reach(
+            _pixel(hand_landmarks[tip], width, height),
+            _pixel(hand_landmarks[pip], width, height),
+            wrist,
+        )
+        if reach >= EXTENDED_REACH:
+            states.append(True)
+        elif reach <= FOLDED_REACH:
+            states.append(False)
+        else:
+            states.append(None)
+    if states == [True, False, False, False]:
+        return POSE_DRAW
+    if states == [True, True, False, False]:
+        return POSE_HOVER
+    if states == [True, True, True, True]:
+        return POSE_PALM
+    return POSE_OTHER
+
+
+def palm_center(hand_landmarks: list[_Landmark]) -> tuple[float, float]:
+    """Return normalized ``(x, y)`` center of the palm from wrist and MCP joints."""
+    if not hand_landmarks or len(hand_landmarks) <= _PINKY_MCP:
+        return (0.0, 0.0)
+    xs = [hand_landmarks[i].x for i in _PALM_INDICES]
+    ys = [hand_landmarks[i].y for i in _PALM_INDICES]
+    n = len(_PALM_INDICES)
+    return (sum(xs) / n, sum(ys) / n)
+
+
+@dataclass(frozen=True)
+class DetectedHand:
+    handedness: str
+    is_open_palm: bool
+    palm_center: tuple[float, float]
+    pose: str = POSE_OTHER
+    index_tip: tuple[float, float] = (0.0, 0.0)  # normalized (x, y)
+
+
+@dataclass(frozen=True)
+class GestureResult:
+    instant_transmission: bool = False
+    hands: tuple[DetectedHand, ...] = ()
+
+    @property
+    def right_open_palm(self) -> DetectedHand | None:
+        for hand in self.hands:
+            if hand.handedness == "Right" and hand.is_open_palm:
+                return hand
+        return None
+
+    @property
+    def primary_hand(self) -> DetectedHand | None:
+        for hand in self.hands:
+            if hand.handedness == "Right":
+                return hand
+        return self.hands[0] if self.hands else None
 
 
 def _download_model(
@@ -296,8 +412,8 @@ class GestureDetector:
             width, height = 1280, 720
         self.process(np.zeros((height, width, 3), dtype=np.uint8))
 
-    def process(self, frame_bgr) -> bool:
-        """Return True when this BGR frame shows the Instant Transmission pose."""
+    def detect(self, frame_bgr) -> GestureResult:
+        """Analyze this BGR frame for Instant Transmission and hand/palm state."""
         import cv2
 
         self._ensure_loaded()
@@ -308,15 +424,38 @@ class GestureDetector:
         timestamp_ms = self._next_timestamp_ms()
         hand_result = self._hands.detect_for_video(mp_image, timestamp_ms)
         face_result = self._face.detect_for_video(mp_image, timestamp_ms)
-        if not hand_result.hand_landmarks or not face_result.face_landmarks:
-            return False
+
+        if not hand_result.hand_landmarks:
+            return GestureResult()
+
         height, width = frame_bgr.shape[:2]
-        face = face_result.face_landmarks[0]
         image_size = (width, height)
-        return any(
-            is_instant_transmission(hand, face, image_size)
-            for hand in hand_result.hand_landmarks
-        )
+        face = face_result.face_landmarks[0] if face_result.face_landmarks else None
+        handedness_list = getattr(hand_result, "handedness", None) or []
+
+        detected_hands: list[DetectedHand] = []
+        instant = False
+        for idx, hand in enumerate(hand_result.hand_landmarks):
+            if face is not None and is_instant_transmission(hand, face, image_size):
+                instant = True
+            label = ""
+            if idx < len(handedness_list) and handedness_list[idx]:
+                cat = handedness_list[idx][0]
+                label = getattr(cat, "category_name", "") or getattr(cat, "display_name", "")
+            detected_hands.append(
+                DetectedHand(
+                    handedness=label,
+                    is_open_palm=is_open_palm(hand, image_size),
+                    palm_center=palm_center(hand),
+                    pose=hand_pose(hand, image_size),
+                    index_tip=(hand[_INDEX_TIP].x, hand[_INDEX_TIP].y),
+                )
+            )
+        return GestureResult(instant_transmission=instant, hands=tuple(detected_hands))
+
+    def process(self, frame_bgr) -> bool:
+        """Return True when this BGR frame shows the Instant Transmission pose."""
+        return self.detect(frame_bgr).instant_transmission
 
     def close(self) -> None:
         if self._hands is not None:
