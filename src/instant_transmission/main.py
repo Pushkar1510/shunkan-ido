@@ -244,6 +244,7 @@ def run(config: AppConfig) -> int:
     gesture: GestureDetector | None = None
     sfx: SfxPlayer | None = None
     segmenter: PersonSegmenter | None = None
+    auto_bg: AutoBackground | None = None
     try:
         capture = CameraCapture(config.camera, config.width, config.height, config.fps)
         output = FrameOutput(
@@ -257,7 +258,6 @@ def run(config: AppConfig) -> int:
         gesture = GestureDetector(should_stop=lambda: _stop_requested)
         _log.info("Loading models…")
         gesture.warmup(config.width, config.height)
-        auto_bg: AutoBackground | None = None
         if config.auto_background:
             segmenter = PersonSegmenter(should_stop=lambda: _stop_requested)
             segmenter.warmup(config.width, config.height)
@@ -291,6 +291,7 @@ def run(config: AppConfig) -> int:
         _log.exception("Instant Transmission stopped")
         return 1
     finally:
+        _close(auto_bg)
         _close(segmenter)
         _close(gesture)
         _close(sfx)
