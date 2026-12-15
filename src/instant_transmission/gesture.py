@@ -122,6 +122,30 @@ def _axis_reach(
     return (tip_x * axis_x + tip_y * axis_y) / length_sq
 
 
+def _it_fingers(hand_landmarks: list[_Landmark], image_size: tuple[int, int]) -> bool:
+    """Index and middle extended, ring and pinky folded (pose without the face)."""
+    if not hand_landmarks or len(hand_landmarks) <= _PINKY_TIP:
+        return False
+    width, height = image_size
+    if width <= 0 or height <= 0:
+        return False
+    wrist = _pixel(hand_landmarks[_WRIST], width, height)
+
+    def reach(pip: int, tip: int) -> float:
+        return _axis_reach(
+            _pixel(hand_landmarks[tip], width, height),
+            _pixel(hand_landmarks[pip], width, height),
+            wrist,
+        )
+
+    return (
+        reach(_INDEX_PIP, _INDEX_TIP) >= EXTENDED_REACH
+        and reach(_MIDDLE_PIP, _MIDDLE_TIP) >= EXTENDED_REACH
+        and reach(_RING_PIP, _RING_TIP) <= FOLDED_REACH
+        and reach(_PINKY_PIP, _PINKY_TIP) <= FOLDED_REACH
+    )
+
+
 def is_instant_transmission(
     hand_landmarks: list[_Landmark],
     face_landmarks: list[_Landmark],
@@ -585,14 +609,18 @@ class GestureDetector:
         mp_image = self._mp.Image(image_format=self._mp.ImageFormat.SRGB, data=rgb)
         timestamp_ms = self._next_timestamp_ms()
         hand_result = self._hands.detect_for_video(mp_image, timestamp_ms)
-        face_result = self._face.detect_for_video(mp_image, timestamp_ms)
 
         if not hand_result.hand_landmarks:
             return GestureResult()
 
         height, width = frame_bgr.shape[:2]
         image_size = (width, height)
-        face = face_result.face_landmarks[0] if face_result.face_landmarks else None
+        # The face is only needed to place the Instant Transmission pose, so
+        # skip the face model (several ms) unless a hand has that finger shape.
+        face = None
+        if any(_it_fingers(h, image_size) for h in hand_result.hand_landmarks):
+            face_result = self._face.detect_for_video(mp_image, timestamp_ms)
+            face = face_result.face_landmarks[0] if face_result.face_landmarks else None
         handedness_list = getattr(hand_result, "handedness", None) or []
 
         detected_hands: list[DetectedHand] = []

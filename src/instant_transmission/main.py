@@ -10,6 +10,7 @@ import logging
 import signal
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 import cv2
 import numpy as np
@@ -173,6 +174,26 @@ def _loop(
     auto_bg: AutoBackground | None = None,
     drawing_board: DrawingBoard | None = None,
 ) -> None:
+    with ThreadPoolExecutor(max_workers=1, thread_name_prefix="segment") as seg_pool:
+        _run_frames(
+            capture, output, gesture, sfx, calibrator, controller, fps,
+            segmenter, auto_bg, drawing_board, seg_pool,
+        )
+
+
+def _run_frames(
+    capture: CameraCapture,
+    output: FrameOutput,
+    gesture: GestureDetector,
+    sfx: SfxPlayer,
+    calibrator: BackgroundCalibrator,
+    controller: TeleportController,
+    fps: int,
+    segmenter: PersonSegmenter | None,
+    auto_bg: AutoBackground | None,
+    drawing_board: DrawingBoard | None,
+    seg_pool: ThreadPoolExecutor,
+) -> None:
     # Clock starts after model warmup, so the first live frame does not
     # include graph compilation. ``_clamp_dt`` covers any later stall.
     previous = time.perf_counter()
@@ -185,6 +206,11 @@ def _loop(
         previous = now
 
         state = controller.state
+        # Segment the person on a worker thread while hands are tracked here:
+        # both models release the GIL, so the two overlap instead of adding up.
+        seg_job = None
+        if segmenter is not None and auto_bg is not None:
+            seg_job = seg_pool.submit(segmenter.process, frame)
         if state == AppState.CALIBRATING:
             if calibrator.update(frame, dt):
                 controller.finish_calibration()
@@ -196,8 +222,8 @@ def _loop(
                 drawing_board.update(result, frame.shape, now)
 
         erased = None
-        if segmenter is not None and auto_bg is not None:
-            person = segmenter.process(frame)
+        if seg_job is not None and auto_bg is not None:
+            person = seg_job.result()
             auto_bg.update(frame, person)
             if controller.state not in (AppState.WAITING, AppState.VISIBLE):
                 erased = auto_bg.erase(frame, person)
